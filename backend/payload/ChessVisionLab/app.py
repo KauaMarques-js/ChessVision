@@ -26,22 +26,44 @@ from variation_view import DISPLAY_LABELS, RANK_MODES, CYCLE_SECONDS, selected_l
 BASE = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 CONFIG = BASE / 'config.json'
 HOST, PORT = '127.0.0.1', 8765
+UI_FONT = 'Segoe UI' if os.name == 'nt' else 'DejaVu Sans'
+SYMBOL_FONT = 'Segoe UI Symbol' if os.name == 'nt' else 'DejaVu Sans'
+MONO_FONT = 'Consolas' if os.name == 'nt' else 'DejaVu Sans Mono'
 PIECE_GLYPHS = {'K':'♔','Q':'♕','R':'♖','B':'♗','N':'♘','P':'♙',
                 'k':'♚','q':'♛','r':'♜','b':'♝','n':'♞','p':'♟'}
 
 
+def grab_screen(bbox=None):
+    from PIL import ImageGrab
+    try:
+        return ImageGrab.grab() if bbox is None else ImageGrab.grab(bbox=bbox)
+    except NotImplementedError as exc:
+        raise OSError('Captura de tela indisponível neste ambiente gráfico. No Linux Mint, use sessão X11.') from exc
+
+
 def find_stockfish():
     # Favor the bundled official v19 release over older engines on PATH.
+    ignored_suffixes = {'.zip', '.tar', '.gz', '.xz', '.bz2', '.txt', '.md'}
     for directory in (BASE / 'engine', BASE / 'stockfish'):
         if directory.is_dir():
             matches = list(directory.rglob('stockfish*.exe')) if os.name == 'nt' else list(directory.rglob('stockfish*'))
-            matches = [p for p in matches if p.is_file() and (os.name == 'nt' or os.access(p, os.X_OK))]
+            matches = [
+                p for p in matches
+                if p.is_file()
+                and p.suffix.lower() not in ignored_suffixes
+                and (os.name == 'nt' or os.access(p, os.X_OK))
+            ]
             if matches:
                 return str(matches[0])
     for name in ('stockfish', 'stockfish.exe'):
         found = shutil.which(name)
         if found:
             return found
+    if os.name != 'nt':
+        for candidate in ('/usr/games/stockfish', '/usr/bin/stockfish', '/usr/local/bin/stockfish'):
+            p = Path(candidate)
+            if p.is_file() and os.access(p, os.X_OK):
+                return str(p)
     return ''
 
 
@@ -94,10 +116,15 @@ class AnalysisState:
 
     @staticmethod
     def _save_config(config):
+        tmp = CONFIG.with_suffix('.json.tmp')
         try:
-            CONFIG.write_text(json.dumps(config, indent=2), encoding='utf-8')
+            tmp.write_text(json.dumps(config, indent=2), encoding='utf-8')
+            tmp.replace(CONFIG)
         except OSError:
-            pass
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def receive(self, payload):
         if not isinstance(payload, dict):
@@ -327,7 +354,7 @@ def engine_worker(state: AnalysisState):
             executable = str(config.get('stockfish') or find_stockfish())
             if not board or not executable or not Path(executable).is_file():
                 why = ('Aguardando uma posicao...' if board is None else
-                       'Motor nao encontrado. Execute instalar_windows.bat ou selecione stockfish.exe.')
+                       'Motor nao encontrado. Instale os componentes ou selecione o executável do Stockfish.')
                 if why != last_idle:
                     state.ui_events.put(('engine', why))
                     last_idle = why
@@ -506,16 +533,16 @@ class ChessVisionUI:
         try:style.theme_use('clam')
         except tk.TclError:pass
         style.configure('TFrame',background='#111723')
-        style.configure('TLabel',background='#111723', foreground='#edf2fb', font=('Segoe UI',9))
-        style.configure('H1.TLabel',background='#111723',foreground='#fbfbfc',font=('Segoe UI',14,'bold'))
-        style.configure('Hint.TLabel',background='#111723',foreground='#a8b6ca',font=('Segoe UI',9))
-        style.configure('TButton',font=('Segoe UI',9),padding=(5,2))
-        style.configure('TMenubutton',font=('Segoe UI',9),padding=(4,2))
+        style.configure('TLabel',background='#111723', foreground='#edf2fb', font=(UI_FONT,9))
+        style.configure('H1.TLabel',background='#111723',foreground='#fbfbfc',font=(UI_FONT,14,'bold'))
+        style.configure('Hint.TLabel',background='#111723',foreground='#a8b6ca',font=(UI_FONT,9))
+        style.configure('TButton',font=(UI_FONT,9),padding=(5,2))
+        style.configure('TMenubutton',font=(UI_FONT,9),padding=(4,2))
         style.configure('TNotebook',background='#111723',borderwidth=0)
-        style.configure('TNotebook.Tab',padding=(8,4),font=('Segoe UI',9))
+        style.configure('TNotebook.Tab',padding=(8,4),font=(UI_FONT,9))
         style.configure('TCheckbutton',background='#111723',foreground='#edf2fb')
         style.configure('TRadiobutton',background='#192233',foreground='#edf2fb',
-                        font=('Segoe UI',9),padding=(4,2))
+                        font=(UI_FONT,9),padding=(4,2))
         style.map('TRadiobutton',background=[('selected','#255b57'),('active','#243448')],
                   foreground=[('selected','#ffffff'),('active','#ffffff')])
 
@@ -560,7 +587,7 @@ class ChessVisionUI:
         moves_frame=ttk.Frame(analysis_tab)
         moves_frame.pack(fill='both',expand=True,pady=3)
         self.moves_text=Text(moves_frame,bg='#192233',fg='#e9eff8',insertbackground='white',wrap='word',
-                             font=('Consolas',10),borderwidth=0,padx=8,pady=8,height=10,width=32)
+                             font=(MONO_FONT,10),borderwidth=0,padx=8,pady=8,height=10,width=32)
         moves_scroll=ttk.Scrollbar(moves_frame,orient='vertical',command=self.moves_text.yview)
         moves_scroll.pack(side='right',fill='y')
         self.moves_text.configure(yscrollcommand=moves_scroll.set)
@@ -578,7 +605,7 @@ class ChessVisionUI:
         self.display_combo.pack(side='left',fill='x',expand=True)
         self.display_combo.bind('<<ComboboxSelected>>',self.on_display_selected)
         ttk.Button(display,text='Recalcular',command=self.reanalyse).pack(side='left',padx=(4,0))
-        ttk.Label(self.reading_tab,text='Captura do tabuleiro',font=('Segoe UI',10,'bold')).pack(anchor='w')
+        ttk.Label(self.reading_tab,text='Captura do tabuleiro',font=(UI_FONT,10,'bold')).pack(anchor='w')
         ttk.Label(self.reading_tab,text='Automático: procura o jogo em segundo plano e pede sua confirmação antes de analisar.',
                   style='Hint.TLabel',wraplength=350).pack(anchor='w',pady=(3,8))
         self.screen_orientation=StringVar(value='Pretas embaixo' if self.screen_reader and self.screen_reader.orientation=='black' else 'Brancas embaixo')
@@ -659,7 +686,7 @@ class ChessVisionUI:
         self.compact_description=StringVar(value='Aguardando análise')
         self.compact_status=StringVar()
         tk.Label(self.compact_view,textvariable=self.compact_status,bg='#111723',fg='#c5d2e4',
-                 font=('Segoe UI',9),height=2,anchor='nw',justify='left',wraplength=430).pack(fill='x',padx=5)
+                 font=(UI_FONT,9),height=2,anchor='nw',justify='left',wraplength=430).pack(fill='x',padx=5)
         self.compact_description.trace_add('write',lambda *_:self.update_compact_status())
         self.screen_status.trace_add('write',lambda *_:self.update_compact_status())
         self.compact_menu=tk.Menu(root,tearoff=False)
@@ -759,14 +786,14 @@ class ChessVisionUI:
                 color='#e8d7ba' if light else '#8098ad'
                 c.create_rectangle(x,y,x+size,y+size,fill=color,outline=color)
                 if row==7:
-                    c.create_text(x+6,y+size-7,anchor='sw',text=chess.FILE_NAMES[file],fill='#293244',font=('Segoe UI',8))
+                    c.create_text(x+6,y+size-7,anchor='sw',text=chess.FILE_NAMES[file],fill='#293244',font=(UI_FONT,8))
                 if col==0:
-                    c.create_text(x+5,y+5,anchor='nw',text=str(rank+1),fill='#293244',font=('Segoe UI',8))
+                    c.create_text(x+5,y+5,anchor='nw',text=str(rank+1),fill='#293244',font=(UI_FONT,8))
                 piece=self.board.piece_at(square)
                 if piece:
                     sym=PIECE_GLYPHS[piece.symbol()]
                     ink='#fcfcfa' if piece.color else '#161c27'
-                    c.create_text(x+size/2,y+size/2, text=sym, font=('Segoe UI Symbol',36),
+                    c.create_text(x+size/2,y+size/2, text=sym, font=(SYMBOL_FONT,36),
                                   fill=ink)
         if self.best_uci:
             try:
@@ -880,7 +907,10 @@ class ChessVisionUI:
             self.auto_search_job=None
 
     def choose_stockfish(self):
-        path=filedialog.askopenfilename(title='Selecione stockfish.exe',filetypes=[('Executáveis','*.exe'),('Todos','*.*')])
+        if os.name == 'nt':
+            path = filedialog.askopenfilename(title='Selecione stockfish.exe', filetypes=[('Executáveis','*.exe'),('Todos','*.*')])
+        else:
+            path = filedialog.askopenfilename(title='Selecione o executável do Stockfish', filetypes=[('Todos os arquivos','*')])
         if path:self.pathvar.set(path)
 
     def stop_screen(self):
@@ -940,7 +970,6 @@ class ChessVisionUI:
 
     def fresh_screen(self, callback, on_error=None):
         """Let the compositor uncover the source before taking a new image."""
-        from PIL import ImageGrab
         generation=self.capture_generation
         windows=[self.root]
         if self.screen_dialog is not None and self.screen_dialog.winfo_exists():
@@ -950,7 +979,7 @@ class ChessVisionUI:
         def grab():
             photo=None
             error=None
-            try:photo=ImageGrab.grab()
+            try:photo=grab_screen()
             except OSError as exc:error=str(exc)
             finally:
                 for window,state in states:
@@ -1015,8 +1044,12 @@ class ChessVisionUI:
         self.search_exclusions=[(x,y,x+self.root.winfo_width(),y+self.root.winfo_height())]
         threading.Thread(target=self.search_game,args=(self.capture_generation,self.search_stop),daemon=True).start()
 
+    @staticmethod
+    def _stable_boxes(a, b, tolerance=2):
+        return bool(a and b and len(a)==len(b) and
+                    all(abs(x-y)<=tolerance for ba,bb in zip(a,b) for x,y in zip(ba,bb)))
+
     def search_game(self,generation,stop):
-        from PIL import ImageGrab
         from screen_reader import detect_boards
         previous=None
         last_status=None
@@ -1024,7 +1057,7 @@ class ChessVisionUI:
         while not stop.is_set() and not self.state.shutdown.is_set():
             try:
                 attempts+=1
-                photo=ImageGrab.grab()
+                photo=grab_screen()
                 candidates=detect_boards(photo,tuple(self.search_exclusions))
                 verified=[]
                 for bbox in candidates:
@@ -1038,7 +1071,7 @@ class ChessVisionUI:
                 # Locating an 8x8 grid must not require already knowing its
                 # pieces: unknown styles are taught in the confirmation UI.
                 signature=tuple(item[0] for item in verified)
-                if signature and signature==previous:
+                if self._stable_boxes(signature,previous):
                     if not stop.is_set():
                         stop.set()
                         self.state.ui_events.put(('search_ready',generation,photo,[item[0] for item in verified]))
@@ -1071,7 +1104,7 @@ class ChessVisionUI:
         canvas.create_image(0,0,image=photo,anchor='nw')
         canvas.image=photo
         canvas.create_text(20,20,anchor='nw',text='Selecione as 64 casas • Esc cancela',
-                           fill='#ff3030',font=('Segoe UI',18,'bold'))
+                           fill='#ff3030',font=(UI_FONT,18,'bold'))
         start=[]
         rectangle=[None]
         def press(event):
@@ -1229,9 +1262,9 @@ class ChessVisionUI:
                         fill='#e8d7ba' if (chess.square_file(square)+chess.square_rank(square))%2 else '#8098ad',outline='')
                     piece=snapshot.board.piece_at(square)
                     if piece:pieces.create_text(col*35+17.5,row*35+17.5,text=PIECE_GLYPHS[piece.symbol()],
-                        fill='#ffffff' if piece.color else '#111723',font=('Segoe UI Symbol',25))
-                    if row==7:pieces.create_text(col*35+3,278,anchor='sw',text=chess.FILE_NAMES[chess.square_file(square)],fill='#293244',font=('Segoe UI',7))
-                    if col==0:pieces.create_text(2,row*35+2,anchor='nw',text=str(chess.square_rank(square)+1),fill='#293244',font=('Segoe UI',7))
+                        fill='#ffffff' if piece.color else '#111723',font=(SYMBOL_FONT,25))
+                    if row==7:pieces.create_text(col*35+3,278,anchor='sw',text=chess.FILE_NAMES[chess.square_file(square)],fill='#293244',font=(UI_FONT,7))
+                    if col==0:pieces.create_text(2,row*35+2,anchor='nw',text=str(chess.square_rank(square)+1),fill='#293244',font=(UI_FONT,7))
             warning.set('Peças identificadas. Confira a aba Peças lidas.'+(' Confirme a vez e os roques; o histórico anterior não está disponível.' if not known else ' Histórico compatível.'))
 
         def update_preview():
@@ -1617,7 +1650,6 @@ class ChessVisionUI:
         self.screen_thread.start()
 
     def read_screen(self, reader, bbox, stop):
-        from PIL import ImageGrab
         previous=None
         last_status=None
         failures=0
@@ -1627,7 +1659,7 @@ class ChessVisionUI:
             try:
                 with self.state.lock:
                     known=self.state.tracker.board.copy(stack=True) if self.state.tracker.board is not None else None
-                placement=reader.read(ImageGrab.grab(bbox=bbox),board=known)
+                placement=reader.read(grab_screen(bbox=bbox),board=known)
                 # Require two matching frames to avoid moving pieces/animations.
                 if placement==previous:
                     with self.state.lock:

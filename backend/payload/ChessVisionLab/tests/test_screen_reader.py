@@ -406,6 +406,73 @@ class ScreenReaderTests(unittest.TestCase):
             state.receive({'placement': board.board_fen(), 'source': 'chess.com'})
             self.assertEqual(state.board.board_fen(), board.board_fen())
 
+    def test_automatic_location_handles_antialiased_resized_board(self):
+        board_img = render(chess.Board()).resize((501, 501), Image.Resampling.BILINEAR)
+        image = Image.new('RGB', (1280, 720), '#1b202b')
+        image.paste(board_img, (217, 103))
+        found = detect_boards(image)
+        self.assertEqual(len(found), 1)
+        for actual, expected in zip(found[0], (217, 103, 718, 604)):
+            self.assertLessEqual(abs(actual - expected), 2)
+
+    def test_automatic_location_handles_coordinates_highlights_and_wide_pieces(self):
+        board = chess.Board()
+        board.push_san('e4')
+        board.push_san('d5')
+        highlights = {chess.E2: (245, 220, 60), chess.E4: (245, 220, 60),
+                      chess.D7: (163, 168, 45), chess.D5: (163, 168, 45)}
+        board_img = render(board, highlights=highlights)
+        draw = ImageDraw.Draw(board_img)
+        font = ImageFont.load_default(size=12)
+        for row in range(8):
+            draw.text((3, row * 60 + 3), str(8 - row), font=font, fill=(40, 40, 40))
+        for col in range(8):
+            draw.text((col * 60 + 48, 464), 'abcdefgh'[col], font=font, fill=(40, 40, 40))
+        # Widen pieces on ranks 1/2/7/8 to interrupt vertical scanlines.
+        for row in (0, 1, 6, 7):
+            for col in range(8):
+                draw.ellipse((col * 60 + 10, row * 60 + 10, col * 60 + 50, row * 60 + 50),
+                             fill=(30, 30, 30) if row < 2 else (245, 245, 245))
+        image = Image.new('RGB', (1100, 700), '#202433')
+        image.paste(board_img, (150, 90))
+        found = detect_boards(image)
+        self.assertEqual(len(found), 1)
+        for actual, expected in zip(found[0], (150, 90, 630, 570)):
+            self.assertLessEqual(abs(actual - expected), 2)
+
+    def test_automatic_location_handles_textured_wood_board(self):
+        board = chess.Board()
+        board_img = Image.new('RGB', (480, 480))
+        px = board_img.load()
+        for y in range(480):
+            row = y // 60
+            for x in range(480):
+                col = x // 60
+                grain = ((x * 7 + y * 3 + (x // 5) * 11) % 37) - 18
+                base = (155, 110, 72) if (row + col) % 2 else (228, 198, 152)
+                px[x, y] = tuple(max(0, min(255, c + grain)) for c in base)
+        draw = ImageDraw.Draw(board_img)
+        font = ImageFont.load_default(size=42)
+        for row in range(8):
+            for col in range(8):
+                piece = board.piece_at(square_at(row, col, 'white'))
+                if piece:
+                    draw.text((col * 60 + 13, row * 60 + 6), piece.symbol().upper(), font=font,
+                              fill=(255, 255, 255) if piece.color else (10, 10, 10))
+        image = Image.new('RGB', (1280, 720), '#181c24')
+        image.paste(board_img, (320, 120))
+        found = detect_boards(image)
+        self.assertEqual(len(found), 1)
+        for actual, expected in zip(found[0], (320, 120, 800, 600)):
+            self.assertLessEqual(abs(actual - expected), 2)
+
+    def test_automatic_location_still_rejects_partial_board_matching_square_color(self):
+        # 7x8 cropped board pasted onto a background matching the light square color.
+        partial = render(chess.Board()).crop((0, 0, 420, 480))
+        image = Image.new('RGB', (900, 650), (220, 210, 180))
+        image.paste(partial, (100, 80))
+        self.assertEqual(detect_boards(image), [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -27,6 +27,26 @@ Central de administração desktop em **Electron + React**, integrada ao ChessVi
 
 Requer Windows 10/11 x64 e internet na primeira instalação. O EXE inclui a central e o instalador integrado, mas não inclui os binários de Python, Stockfish ou os pacotes do PyPI. O instalador não possui certificado de assinatura digital.
 
+## Usar no Linux Mint / Ubuntu
+
+1. Instale os pré-requisitos do sistema:
+   ```sh
+   sudo apt update && sudo apt install -y python3-tk python3-venv
+   ```
+2. Para abrir a central **ChessVision Manager** no Linux:
+   ```sh
+   npm ci
+   npm start
+   ```
+   Os dados, ambiente `.venv`, engine Stockfish 19 e extensão ficam em `~/.local/share/ChessVisionLab`.
+3. Ou para iniciar o analisador Python diretamente pelo terminal:
+   ```sh
+   ./run-linux.sh
+   ```
+   (Use `./run-linux.sh --manager` para abrir a central Electron).
+
+> Nota: A captura de tela automática/manual usa `PIL.ImageGrab` e funciona nativamente em sessões **X11** (padrão do Linux Mint Cinnamon/MATE/XFCE).
+
 ## O que a central faz
 
 - Inclui um perfil de reconhecimento **cburnett pronto**, sem cadastro inicial para esse estilo. Em **Leitura → Perfis salvos**, selecione um tema existente ou crie outro. Cada exemplo ensinado é salvo automaticamente, inclusive cadastros incompletos.

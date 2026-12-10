@@ -60,8 +60,245 @@ def _grid_spans(colors):
     return spans
 
 
+def _verify_checkerboard(pixels, w, h, bbox):
+    """Validate that bbox bounds an 8x8 checkerboard; return matching tile count or 0."""
+    left, top, right, bottom = bbox
+    if left < 0 or top < 0 or right > w or bottom > h:
+        return 0
+    bw, bh = right - left, bottom - top
+    if min(bw, bh) < 160 or abs(bw - bh) > 4:
+        return 0
+    cell_w, cell_h = bw / 8.0, bh / 8.0
+    offsets = ((.10, .10), (.90, .10), (.10, .90), (.90, .90),
+               (.50, .07), (.50, .93), (.07, .50), (.93, .50))
+    samples = [[], []]
+    tiles = []
+    for row in range(8):
+        for col in range(8):
+            pts = [pixels[min(w - 1, max(0, int(left + (col + dx) * cell_w))),
+                          min(h - 1, max(0, int(top + (row + dy) * cell_h)))]
+                   for dx, dy in offsets]
+            parity = (row + col) % 2
+            samples[parity].extend(pts)
+            tiles.append((row, col, parity, pts))
+    backgrounds = [tuple(sorted(p[c] for p in group)[len(group) // 2] for c in range(3))
+                   for group in samples]
+    contrast = sum(abs(a - b) for a, b in zip(*backgrounds))
+    if contrast < 40:
+        return 0
+    max_dist = max(42.0, contrast * 0.42)
+    bg0, bg1 = backgrounds[0], backgrounds[1]
+    total_matching = 0
+    row_counts = [0] * 8
+    col_counts = [0] * 8
+    for row, col, parity, pts in tiles:
+        same_bg = bg1 if parity else bg0
+        other_bg = bg0 if parity else bg1
+        matched_pts = 0
+        for p in pts:
+            d_same = abs(p[0] - same_bg[0]) + abs(p[1] - same_bg[1]) + abs(p[2] - same_bg[2])
+            d_other = abs(p[0] - other_bg[0]) + abs(p[1] - other_bg[1]) + abs(p[2] - other_bg[2])
+            if d_same <= max_dist and d_same < d_other * 0.65:
+                matched_pts += 1
+        if matched_pts >= 5:
+            total_matching += 1
+            row_counts[row] += 1
+            col_counts[col] += 1
+    if total_matching >= 54 and min(row_counts) >= 5 and min(col_counts) >= 5:
+        return total_matching
+    return 0
+
+
+def _find_peaks(scores, min_score, start=1):
+    peaks = []
+    n = len(scores)
+    for i in range(start, n):
+        s = scores[i]
+        if s < min_score:
+            continue
+        left_s = scores[i - 1] if i > start else 0
+        right_s = scores[i + 1] if i + 1 < n else 0
+        if s >= left_s and s >= right_s:
+            if peaks and i - peaks[-1] == 1:
+                if s > scores[peaks[-1]]:
+                    peaks[-1] = i
+            else:
+                peaks.append(i)
+    return peaks
+
+
+def _has_near_peak(peaks, target, tol):
+    for p in peaks:
+        if abs(p - target) <= tol:
+            return True
+        if p > target + tol:
+            break
+    return False
+
+
+def _dedupe_boards(scored_boxes):
+    """Keep highest-scoring non-overlapping boards."""
+    ordered = sorted(scored_boxes, key=lambda item: (item[0], (item[1][2] - item[1][0]) * (item[1][3] - item[1][1])), reverse=True)
+    kept = []
+    for _, box in ordered:
+        l1, t1, r1, b1 = box
+        area1 = (r1 - l1) * (b1 - t1)
+        overlap = False
+        for l2, t2, r2, b2 in kept:
+            iw = max(0, min(r1, r2) - max(l1, l2))
+            ih = max(0, min(b1, b2) - max(t1, t2))
+            if iw * ih > 0.5 * min(area1, (r2 - l2) * (b2 - t2)):
+                overlap = True
+                break
+        if not overlap:
+            kept.append(box)
+    return sorted(kept)
+
+
+def _edge_bytes(image, dx, dy):
+    shifted = ImageChops.offset(image, dx, dy)
+    diff = ImageChops.difference(image, shifted)
+    r, g, b = diff.split()
+    mag = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    return mag.point(lambda v: 1 if v >= 14 else 0).tobytes()
+
+
+def _detect_boards_gradient(image):
+    """Locate 8x8 checkerboards via periodic edge projections (handles anti-aliasing and textures)."""
+    w, h = image.size
+    scale = max(1, max(w, h) // 640)
+    small = image.resize((max(1, w // scale), max(1, h // scale)), Image.Resampling.BOX) if scale > 1 else image
+    sw, sh = small.size
+    if min(sw, sh) < 40:
+        return []
+
+    dx_bytes = _edge_bytes(small, 1, 0)
+    dy_bytes = _edge_bytes(small, 0, 1)
+
+    min_cell_s = max(5.0, 20.0 / scale)
+    max_cell_s = min(sw, sh) / 8.0
+    band_h = max(16, sh // 12)
+    band_step = max(8, band_h // 2)
+
+    coarse_h = []
+    seen_h = []
+    for y0 in range(0, max(1, sh - band_h + 1), band_step):
+        y_end = min(sh, y0 + band_h)
+        row_indices = range(y0, y_end, 2 if (y_end - y0) > 20 else 1)
+        sampled_rows = len(row_indices)
+        col_scores = [0] * sw
+        for y in row_indices:
+            row_slice = dx_bytes[y * sw:(y + 1) * sw]
+            for x, val in enumerate(row_slice):
+                if val:
+                    col_scores[x] += 1
+        peaks = _find_peaks(col_scores, 0.45 * sampled_rows)
+        for i in range(len(peaks)):
+            pi = peaks[i]
+            for j in range(i + 1, len(peaks)):
+                span6 = peaks[j] - pi
+                if span6 < 6 * min_cell_s:
+                    continue
+                if span6 > 6 * max_cell_s:
+                    break
+                step = span6 / 6.0
+                tol = max(1.5, step * 0.08)
+                if sum(_has_near_peak(peaks, pi + k * step, tol) for k in range(1, 6)) >= 4:
+                    ls, rs = pi - step, peaks[j] + step
+                    if ls >= -4 and rs <= sw + 4:
+                        if not any(abs(ls - sl) <= max(2.0, step * 0.2) and abs(rs - sr) <= max(2.0, step * 0.2)
+                                   for sl, sr, _ in seen_h):
+                            seen_h.append((ls, rs, step))
+                            coarse_h.append((ls, rs, step))
+
+    if not coarse_h:
+        return []
+
+    pixels = image.load()
+
+    def _refine_axis(L0, L1, ortho0, ortho1, horizontal):
+        cell = (L1 - L0) / 8.0
+        search_r = max(4, scale * 3)
+        max_pos = w if horizontal else h
+        max_ortho = h if horizontal else w
+        o_start = max(0, int(ortho0 + cell * 0.15))
+        o_end = min(max_ortho, int(ortho1 - cell * 0.15))
+        if o_end <= o_start:
+            return round(L0), round(L1)
+        o_step = max(1, (o_end - o_start) // 40)
+        o_samples = range(o_start, o_end, o_step)
+        lines = []
+        for k in range(1, 8):
+            expected = round(L0 + k * cell)
+            best_pos = expected
+            best_score = -1
+            for pos in range(max(1, expected - search_r), min(max_pos, expected + search_r + 1)):
+                score = 0
+                if horizontal:
+                    for o in o_samples:
+                        p0, p1 = pixels[pos - 1, o], pixels[pos, o]
+                        d = max(abs(p0[0] - p1[0]), abs(p0[1] - p1[1]), abs(p0[2] - p1[2]))
+                        score += 40 if d > 40 else d
+                else:
+                    for o in o_samples:
+                        p0, p1 = pixels[o, pos - 1], pixels[o, pos]
+                        d = max(abs(p0[0] - p1[0]), abs(p0[1] - p1[1]), abs(p0[2] - p1[2]))
+                        score += 40 if d > 40 else d
+                if score > best_score:
+                    best_score = score
+                    best_pos = pos
+            lines.append(best_pos)
+        cw = (lines[6] - lines[0]) / 6.0
+        if cw < 20:
+            return round(L0), round(L1)
+        estimates = sorted(lines[k - 1] - k * cw for k in range(1, 8))
+        start = round(estimates[3])
+        end = round(start + 8 * cw)
+        return start, end
+
+    scored = []
+    for ls, rs, step in coarse_h:
+        x0 = max(1, int(round(ls)))
+        x1 = min(sw - 1, int(round(rs)))
+        if x1 - x0 < 30:
+            continue
+        col_step = max(1, (x1 - x0) // 40)
+        cols = list(range(x0, x1, col_step))
+        sampled_cols = len(cols)
+        row_scores = [0] * sh
+        for y in range(1, sh):
+            base = y * sw
+            s = 0
+            for x in cols:
+                if dy_bytes[base + x]:
+                    s += 1
+            row_scores[y] = s
+        ypeaks = _find_peaks(row_scores, 0.45 * sampled_cols)
+        for i in range(len(ypeaks)):
+            qi = ypeaks[i]
+            for j in range(i + 1, len(ypeaks)):
+                vspan6 = ypeaks[j] - qi
+                if abs(vspan6 - 6 * step) > max(3.0, step * 0.25):
+                    if vspan6 > 6 * step + max(3.0, step * 0.25):
+                        break
+                    continue
+                vstep = vspan6 / 6.0
+                vtol = max(1.5, vstep * 0.12)
+                if sum(_has_near_peak(ypeaks, qi + k * vstep, vtol) for k in range(1, 6)) >= 4:
+                    ts, bs = qi - vstep, ypeaks[j] + vstep
+                    L0, R0 = ls * scale, rs * scale
+                    T0, B0 = ts * scale, bs * scale
+                    left, right = _refine_axis(L0, R0, T0, B0, True)
+                    top, bottom = _refine_axis(T0, B0, left, right, False)
+                    bbox = (max(0, left), max(0, top), min(w, right), min(h, bottom))
+                    score = _verify_checkerboard(pixels, w, h, bbox)
+                    if score:
+                        scored.append((score, bbox))
+    return scored
+
+
 def detect_boards(image, excluded_regions=()):
-    """Return pixel rectangles of visible, flat-color 8x8 checkerboards.
+    """Return pixel rectangles of visible 8x8 checkerboards.
 
     Detection locates geometry, not pieces or the side to move. Ambiguous
     candidates must be reviewed by the user before calibration.
@@ -77,44 +314,28 @@ def detect_boards(image, excluded_regions=()):
     if min(w, h) < 160:
         return []
     pixels = image.load()
+    scored = []
     horizontal = set()
     for y in range(0, h, max(1, h//200)):
         for left, right in _grid_spans([pixels[x, y] for x in range(w)]):
             horizontal.add((left, right, y))
-    if not horizontal:
-        return []
-    vertical = []
-    for x in range(0, w, max(1, w//240)):
-        for top, bottom in _grid_spans([pixels[x, y] for y in range(h)]):
-            vertical.append((top, bottom, x))
-    candidates = set()
-    for left, right, y in horizontal:
-        for top, bottom, x in vertical:
-            if left <= x < right and top <= y < bottom and abs((right-left)-(bottom-top)) <= 2:
-                candidates.add((left, top, right, bottom))
-    valid = []
-    for bbox in sorted(candidates):
-        left, top, right, bottom = bbox
-        cell_w, cell_h = (right-left)/8, (bottom-top)/8
-        samples = [[], []]
-        tiles = []
-        for row in range(8):
-            for col in range(8):
-                corners = [pixels[min(w-1, int(left+(col+dx)*cell_w)),
-                                  min(h-1, int(top+(row+dy)*cell_h))]
-                           for dx, dy in ((.12,.12),(.88,.12),(.12,.88),(.88,.88))]
-                parity = (row+col) % 2
-                samples[parity].extend(corners)
-                tiles.append((parity, corners))
-        backgrounds = [tuple(sorted(p[c] for p in group)[len(group)//2] for c in range(3))
-                       for group in samples]
-        if sum(abs(a-b) for a,b in zip(*backgrounds)) < 45:
-            continue
-        matching = sum(sum(_similar(p, backgrounds[parity]) for p in corners) >= 3
-                       for parity, corners in tiles)
-        if matching >= 60:
-            valid.append(bbox)
-    return valid
+    if horizontal:
+        vertical = []
+        for x in range(0, w, max(1, w//240)):
+            for top, bottom in _grid_spans([pixels[x, y] for y in range(h)]):
+                vertical.append((top, bottom, x))
+        candidates = set()
+        for left, right, y in horizontal:
+            for top, bottom, x in vertical:
+                if left <= x < right and top <= y < bottom and abs((right-left)-(bottom-top)) <= 2:
+                    candidates.add((left, top, right, bottom))
+        for bbox in sorted(candidates):
+            score = _verify_checkerboard(pixels, w, h, bbox)
+            if score:
+                scored.append((score, bbox))
+    if not scored:
+        scored.extend(_detect_boards_gradient(image))
+    return _dedupe_boards(scored)
 
 
 def refine_board_region(image,bbox):

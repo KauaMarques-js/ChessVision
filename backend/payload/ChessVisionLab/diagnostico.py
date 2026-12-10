@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import traceback
 import urllib.request
@@ -27,7 +28,10 @@ def main():
         win.destroy()
         record(True, 'Interface Tkinter/Tcl', 'Janela criada e encerrada')
     except Exception as exc:
-        record(False, 'Interface Tkinter/Tcl (init.tcl)', str(exc))
+        hint = ''
+        if os.name != 'nt' and not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+            hint = ' (nenhum DISPLAY X11/Wayland ativo no ambiente)'
+        record(False, 'Interface Tkinter/Tcl (init.tcl)', str(exc) + hint)
 
     try:
         import chess
@@ -85,7 +89,9 @@ def main():
         try:
             engine = chess.engine.SimpleEngine.popen_uci(path, timeout=15)
             name = engine.id.get('name', '')
-            assert 'Stockfish 19' in name, f'Motor encontrado nao e Stockfish 19: {name}'
+            assert 'Stockfish' in name, f'Motor encontrado nao e Stockfish: {name}'
+            if 'Stockfish 19' not in name:
+                print(f'[AVISO] Versao diferente de Stockfish 19 detectada: {name}')
             # A real UCI search, not just checking that the file exists.
             board = chess.Board()
             infos = engine.analyse(board, chess.engine.Limit(depth=7), multipv=5,
